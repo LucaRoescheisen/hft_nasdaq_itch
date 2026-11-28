@@ -20,4 +20,10 @@ sim/dump.gtkw
 commands.txt
 sim/__pycache__
 vivado_env/
+vivado/
 sim/dump.surf.ron
+*.jou
+*.log
+*.surf.ron
+*.str
+*.pb

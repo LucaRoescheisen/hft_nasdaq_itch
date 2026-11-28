@@ -105,7 +105,7 @@ def msg_extractor(raw):
     return frames
 
 
-def packets(path, limit=10):
+def packets(path, limit=1):
     with RawPcapReader(path) as r:
         for i, (raw, _) in enumerate(r):
             if limit is not None and i >= limit:

@@ -49,3 +49,7 @@ async def main(dut):
             messages_processed = assembly.process()
             await drive_frame(dut, frame, messages_processed)
             # await RisingEdge(dut.clk)
+
+        await RisingEdge(dut.clk)
+        await RisingEdge(dut.clk)
+        await RisingEdge(dut.clk)

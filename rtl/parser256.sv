@@ -1,4 +1,4 @@
-module parser256 import message_pckg ::*;(
+module parser256(
   input clk,
   input reset,
   input [255:0] bus,
@@ -15,110 +15,226 @@ module parser256 import message_pckg ::*;(
 
 
 
-  logic [ASM_LINE_LEN - 1:0] assembly_line;
-  logic [ASM_LINE_LEN - 1:0] next_asm_line;
-  logic [9:0] front_ptr;
-  logic [9:0] rear_ptr; 
+  logic [255:0]block_1;
+  logic [255:0]block_2;
+  logic [255:0]block_3;
+  logic [8:0]block_1_leftover;
+  logic [8:0]block_2_leftover;
+  logic [8:0]block_3_leftover;
+  logic [8:0]block_1_shifted;
+  logic [8:0]block_2_shifted;
+  logic [8:0]block_3_shifted;
+  logic [8:0]block_1_leftover_w;
+  logic [8:0]block_2_leftover_w;
+  logic [8:0]block_3_leftover_w;
+  logic [2:0] block_free;
+  logic [2:0] block_queue [2:0];
+  logic [1:0] queue_ptr;
+  logic [1:0] front_ptr;
+
   logic rx_sof_reg;
-
-  logic [9:0] old_rear_ptr;
-
-  logic [5:0] valid_bytes_w;
-  logic [5:0] valid_bytes_r;
+  logic [15:0] first_msg_len;
+  logic [15:0] first_msg_len_reg;
 
 
-  //For each valid byte from rx_keep store these bytes in a separate buffer
+
+
+  // ALways block 1 -> block 2 -> block 3 -> block 1 ....
+  logic [8:0] msg_len;
+  logic [255:0] ones;
+  logic [255:0]underflow_ones;
+
+  logic msg_len_leak; //TODO implement a system that if msglen leaks to next frame we need to pipe it differently
+  logic msg_len_leak_r;
+  logic overflow;
+
+logic [9:0] total_span;
+logic ovf_2;
+logic ovf_3;
+logic [9:0] pre;
   always_comb begin
-    valid_bytes_w = $countones(rx_keep); // Multiply by 8
-    next_asm_line = assembly_line;
-    for (int i = 0; i < 32; i++) begin
-        if (i < valid_bytes_w)
-            next_asm_line[(({22'b0,rear_ptr}) + i * 8) +: 8] = bus[i*8 +: 8];
-    end
+    block_1_leftover_w = 256;
+    case(front_ptr) 
+      2'b001: begin
+        pre = 256 - block_1_shifted[8:0];
+        if((pre) < 16) begin
+          msg_len = {block_1[7:0], 1'b0};
+          msg_len_leak = 1;
+        end
+        else begin
+          msg_len = (block_1_leftover == 0) ? 0 : {block_1[7], block_1[15:8]} <<3;
+          total_span = msg_len + block_1_shifted[8:0];
+          ovf_2 = (total_span > 10'd256);
+          block_2_leftover_w = ovf_2 ? 9'(total_span - 10'd256) : 9'd0;
+          ovf_3 = (total_span > 10'd512);
+          block_3_leftover_w = ovf_3 ? 9'(total_span - 10'd512) : 9'd0;
 
-  end
+        end
+      end
+      2'b010: begin
+        pre = 256 - block_2_shifted[8:0];
+        if((pre) < 16) begin
+          msg_len = {block_2[7:0], 1'b0};
+          msg_len_leak = 1;
+        end
+        else begin 
+          msg_len = (block_2_leftover == 0) ? 0 : {block_1[7], block_1[15:8]} <<3;
+          total_span = msg_len + block_2_shifted[8:0];
+          ovf_2 = (total_span > 10'd256);
+          block_3_leftover_w = ovf_2 ? 9'(total_span - 10'd256) : 9'd0;
+          ovf_3 = (total_span > 10'd512);
+          block_1_leftover_w = ovf_3 ? 9'(total_span - 10'd512) : 9'd0;
+        end
+      end
+      2'b011: begin
+        pre = 256 - block_3_shifted[8:0];
+        if((pre) < 16) begin
+          msg_len = {block_3[7:0], 1'b0};
+          msg_len_leak = 1;
+        end
+        else begin 
+          msg_len = (block_1_leftover == 0) ? 0 : {block_1[7], block_1[15:8]} <<3;
+          total_span = msg_len + block_3_shifted[8:0];
+          ovf_2 = (total_span > 10'd256);
+          block_1_leftover_w = ovf_2 ? 9'(total_span - 10'd256) : 9'd0;
+          ovf_3 = (total_span > 10'd512);
+          block_2_leftover_w = ovf_3 ? 9'(total_span - 10'd512) : 9'd0;
+
+
+        end
+
   
+      end
+        default : msg_len = 0;
+    endcase
+    
+    overflow = ovf_2; 
+    
+    ones = ~({256{1'b1}} << msg_len[8:0]);
+    underflow_ones = ~({256{1'b1}} << (pre[8:0]));
+  end
+
+  logic [255:0] extracted_message;
+  logic bit_test;
+  logic [1:0] block_active;
 //Insert into asm line
   always_ff @(posedge clk) begin
     if(reset) begin
-      assembly_line <= 0;
-      rx_sof_reg <= 0;
-      rear_ptr <= 0;
-      old_rear_ptr <= 0;
-      valid_bytes_r <= 0;
+      block_1 <= 0;
+      block_2 <= 0;
+      block_3 <= 0;
+      queue_ptr <= 0;
+      rx_sof_reg <=0;
+      front_ptr <= 1;
+      extracted_message <= 0;
+      msg_len_leak_r <= 0;
+bit_test <= 0;
+  block_1_leftover <=256;
+   block_2_leftover <= 256;
+   block_3_leftover <= 256;
+   block_1_shifted <= 0;
+   block_2_shifted <= 0;
+   block_3_shifted <= 0;
+
+   block_free <= 3'b001;
+   block_active <= 0;
     end 
     else begin 
+      msg_len_leak_r <= msg_len_leak;
+      block_1_leftover <= block_1_leftover_w;
+      block_2_leftover <= block_2_leftover_w;
+      block_3_leftover <= block_3_leftover_w;
+
+
+
+      rx_sof_reg <= rx_sof;
+      first_msg_len_reg <= first_msg_len;
       if(rx_valid) begin
-        rx_sof_reg <= rx_sof;
-        valid_bytes_r <= valid_bytes_w;
-        rear_ptr <= ((rear_ptr +  valid_bytes_w *8)) & 10'd1023;
-        assembly_line <= next_asm_line;
-        old_rear_ptr <= rear_ptr;
-      end
-    end
-  end
-
-
-  //Remove messages from asm line:
-  logic[15:0] msg_len_1;
-  logic[15:0] msg_len_2;
-  logic[15:0] offset_to_msg_2;
-
-  logic [10:0] front_to_rear_len;
-  logic [2:0] number_of_extracts;
-  logic[15:0] inter;
-  logic [15:0] b_test;
-
-  always_comb begin
-    front_to_rear_len = ((rear_ptr <front_ptr) ? 10'd1023 - (front_ptr -rear_ptr) : rear_ptr - front_ptr);
-
-b_test = 
-                {{assembly_line[front_ptr +: 8]},{assembly_line[front_ptr+8 +: 8]}} ;
-    msg_len_1 =
-           
-                {{assembly_line[front_ptr +: 8]},{assembly_line[front_ptr+8 +: 8]}} * 8;
-    offset_to_msg_2 = ({5'b0, front_ptr} + msg_len_1) & 16'd1023; //+16 because of msg len bytes
-    inter = msg_len_1 + offset_to_msg_2;
-
-    if (inter+16 < {5'b0, front_to_rear_len}) begin
-        msg_len_2 = (inter == 0) ? {{assembly_line[1015:1008]},{assembly_line[1023: 1016]}} *8              :
-                    inter == 8 ? {{assembly_line[1023:1016]},{assembly_line[rear_ptr -: 8]}} * 8            :
-                  {{assembly_line[inter[9:0] +: 8]},{assembly_line[inter[9:0]+8 +: 8]}} * 8;
-    end
-    else begin
-      msg_len_2 = 1;
-    end
-    
-
-    if(front_to_rear_len == 0) begin
-      number_of_extracts = 0;
-    end
-    else begin
-    number_of_extracts = front_to_rear_len < msg_len_1[10:0]               ? 0 :
-                         (front_to_rear_len < (msg_len_1[10:0] + msg_len_2[10:0])) & (front_to_rear_len >= msg_len_1[10:0]) & (msg_len_2 < 100) ? 2 : 1;
-    end
-  end
-  
-//Extraction
-  always_ff @(posedge clk) begin
-    if(reset) begin
-      front_ptr <= 0;
-      
-    end
-    else begin
-      messages_processed <= number_of_extracts;
-      if(number_of_extracts == 1) begin
-        front_ptr <= front_ptr + msg_len_1[9:0]+16;
-
-      end
-      else if (number_of_extracts == 2) begin
-        front_ptr <= front_ptr + msg_len_1[9:0] +16;
+        if(block_free == 3'b001) begin
+          block_1 <= bus;
+          block_free <= 3'b010;
+          block_active <= 1;
+          block_1_shifted <= 0;
+          
+        end  
+        if(block_free == 3'b010) begin
+          block_2 <= bus;
+          block_2_shifted <= 0;
+          block_free <= 3'b100;
+          block_active <= 2;
+        end       
+        if(block_free == 3'b100) begin
+          block_3 <= bus;
+          block_free <= 3'b001;
+          block_3_shifted <= 0;
+          block_active <= 3;
+        end
       end
 
+
+
+      if(overflow) begin
+        case(block_active) 
+          2'b01: begin 
+            extracted_message <= block_1 & ones;
+            //block_1 <= block_1 << ones;
+            block_1_shifted <= block_1_shifted + msg_len;
+            messages_processed <= extracted_message[2:0];
+
+          end
+          2'b10: begin
+            extracted_message <= block_2 & ones;
+            //block_2 <= block_2 << ones;
+            block_2_shifted <= block_2_shifted + msg_len;
+          messages_processed <= extracted_message[2:0];
+          end
+
+          2'b11: begin
+            extracted_message <= block_3 & ones;
+            //block_3 <= block_3 << ones;
+            block_3_shifted <= block_3_shifted + msg_len;
+          messages_processed <= extracted_message[2:0];
+
+          end
+          default: extracted_message <= 0;
+        endcase
+      block_queue[front_ptr] <= 0;
+      front_ptr <= front_ptr + 1;
+
+      end
+      else if(overflow) begin
+        case(block_active) 
+          2'b01: begin 
+            if(bit_test) begin
+              extracted_message <= extracted_message | ((block_2) << 256);
+              bit_test <= 0;
+            end
+            else begin
+            extracted_message <= block_1 & underflow_ones;
+            messages_processed <= extracted_message[2:0];
+            bit_test <= 1;
+          end
+        end
+        2'b10: begin 
+          extracted_message <= block_2 & underflow_ones;
+          messages_processed <= extracted_message[2:0];
+        end
+        2'b11: begin
+          extracted_message <= block_3 & underflow_ones;
+          messages_processed <= extracted_message[2:0];
+        end
+          default: extracted_message <= 0;
+        endcase
+      end
+      else begin
+        block_1_shifted <= block_1_shifted;
+        block_2_shifted <= block_2_shifted;
+        block_3_shifted <= block_3_shifted;
+
+      end
     end
 
+
   end
-
-
 
   endmodule
