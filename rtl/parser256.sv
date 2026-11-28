@@ -52,9 +52,12 @@ logic [9:0] total_span;
 logic ovf_2;
 logic ovf_3;
 logic [9:0] pre;
+
+logic [9:0] shifted;
+
   always_comb begin
     block_1_leftover_w = 256;
-    case(front_ptr) 
+    case(block_active) 
       2'b001: begin
         pre = 256 - block_1_shifted[8:0];
         if((pre) < 16) begin
@@ -68,6 +71,10 @@ logic [9:0] pre;
           block_2_leftover_w = ovf_2 ? 9'(total_span - 10'd256) : 9'd0;
           ovf_3 = (total_span > 10'd512);
           block_3_leftover_w = ovf_3 ? 9'(total_span - 10'd512) : 9'd0;
+
+
+          shifted = msg_len - block_2_leftover - block_3_leftover;
+
 
         end
       end
@@ -114,7 +121,7 @@ logic [9:0] pre;
     underflow_ones = ~({256{1'b1}} << (pre[8:0]));
   end
 
-  logic [255:0] extracted_message;
+  logic [319:0] extracted_message;
   logic bit_test;
   logic [1:0] block_active;
 //Insert into asm line
@@ -137,7 +144,7 @@ bit_test <= 0;
    block_3_shifted <= 0;
 
    block_free <= 3'b001;
-   block_active <= 0;
+   block_active <= 1;
     end 
     else begin 
       msg_len_leak_r <= msg_len_leak;
@@ -153,7 +160,6 @@ bit_test <= 0;
         if(block_free == 3'b001) begin
           block_1 <= bus;
           block_free <= 3'b010;
-          block_active <= 1;
           block_1_shifted <= 0;
           
         end  
@@ -161,36 +167,33 @@ bit_test <= 0;
           block_2 <= bus;
           block_2_shifted <= 0;
           block_free <= 3'b100;
-          block_active <= 2;
         end       
         if(block_free == 3'b100) begin
           block_3 <= bus;
           block_free <= 3'b001;
           block_3_shifted <= 0;
-          block_active <= 3;
         end
       end
 
 
 
-      if(overflow) begin
+      if(!overflow) begin
         case(block_active) 
           2'b01: begin 
-            extracted_message <= block_1 & ones;
+            extracted_message <= 320'(block_1 & ones);
             //block_1 <= block_1 << ones;
             block_1_shifted <= block_1_shifted + msg_len;
             messages_processed <= extracted_message[2:0];
-
           end
           2'b10: begin
-            extracted_message <= block_2 & ones;
+            extracted_message <= 320'(block_2 & ones);;
             //block_2 <= block_2 << ones;
             block_2_shifted <= block_2_shifted + msg_len;
           messages_processed <= extracted_message[2:0];
           end
 
           2'b11: begin
-            extracted_message <= block_3 & ones;
+            extracted_message <= 320'(block_3 & ones);
             //block_3 <= block_3 << ones;
             block_3_shifted <= block_3_shifted + msg_len;
           messages_processed <= extracted_message[2:0];
@@ -206,21 +209,22 @@ bit_test <= 0;
         case(block_active) 
           2'b01: begin 
             if(bit_test) begin
-              extracted_message <= extracted_message | ((block_2) << 256);
+              extracted_message <= extracted_message | 320'((block_2) << {shifted[9:3], 3'b000});
               bit_test <= 0;
+            block_active <= block_active + 1;
             end
             else begin
-            extracted_message <= block_1 & underflow_ones;
+            extracted_message <= 320'(block_1 & underflow_ones);
             messages_processed <= extracted_message[2:0];
             bit_test <= 1;
           end
         end
         2'b10: begin 
-          extracted_message <= block_2 & underflow_ones;
+          extracted_message <= 320'(block_2 & underflow_ones);
           messages_processed <= extracted_message[2:0];
         end
         2'b11: begin
-          extracted_message <= block_3 & underflow_ones;
+          extracted_message <= 320'(block_3 & underflow_ones);
           messages_processed <= extracted_message[2:0];
         end
           default: extracted_message <= 0;
